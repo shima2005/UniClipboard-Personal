@@ -34,10 +34,12 @@ async function runTests(source) {
         return JSON.stringify(n>0 && opts.changed ? opts.changed : states[i]);
       }
     }
-    const Keychain={contains:()=>true,get:()=>JSON.stringify(peers)};
+    const storage = {"uniclip-personal.peers.v1":JSON.stringify(peers)};
+    if (opts.paused) storage["uniclip-personal.paused.v1"]="true";
+    const Keychain={contains:k=>Object.hasOwn(storage,k),get:k=>storage[k],set:(k,v)=>{storage[k]=v}};
     const Script={setShortcutOutput:x=>output=x,complete:()=>{}};
     await new AsyncFunction("args","Data","Request","Keychain","Script",source)({shortcutParameter:input},Data,Request,Keychain,Script);
-    return {output,calls,puts};
+    return {output,calls,puts,storage};
   }
   const result=[];
   async function check(name, input, states, predicate, options) {
@@ -47,7 +49,7 @@ async function runTests(source) {
   const sendFile={action:"sendFile",name:"test.pdf",base64:"YWJj"};
   await check("text send fallback",{action:"send",text:"hello"},[null,text],r=>r.output.ok&&r.puts.length===1&&r.puts[0].i===1);
   await check("text receive fallback",{action:"receive"},[null,text],r=>r.output.ok&&r.output.text==="sample");
-  await check("different clips require target",{action:"receive"},[text,{...text,text:"other"}],r=>!r.output.ok);
+  await check("different clips require target",{action:"receive"},[text,{...text,text:"other"}],r=>!r.output.ok&&r.output.code==="choose_target"&&r.output.candidates.map(c=>c.name).join(",")==="PC 1,PC 2"&&!JSON.stringify(r.output).includes("sample"));
   await check("explicit target",{action:"receive",target:"PC 2"},[text,{...text,text:"other"}],r=>r.output.text==="other"&&r.calls.length===1);
   await check("OTP blocked before network",{action:"send",text:"123456"},[text,text],r=>!r.output.ok&&!r.calls.length);
   await check("ambiguous text write not repeated",{action:"send",text:"hello"},[text,text],r=>!r.output.ok&&r.puts.length===1,{failPath:"/SyncClipboard.json"});
@@ -67,6 +69,11 @@ async function runTests(source) {
   await check("oversized metadata blocks download",{action:"receive"},[null,{...file,size:20*1024*1024}],r=>!r.output.ok&&r.calls.every(c=>!c.binary));
   await check("missing hash rejects file",{action:"receive"},[null,{...file,contentId:null,hash:null}],r=>!r.output.ok&&r.calls.every(c=>!c.binary));
   await check("redirects blocked",{action:"send",text:"hello"},[text,text],r=>r.output.ok&&r.calls.every(c=>c.redirectBlocked));
+  await check("pause saves local preference",{action:"pause"},[text,text],r=>r.output.ok&&r.output.paused&&r.storage["uniclip-personal.paused.v1"]==="true"&&!r.calls.length);
+  await check("paused send has no network",{action:"send",text:"hello"},[text,text],r=>!r.output.ok&&r.output.paused&&!r.calls.length,{paused:true});
+  await check("paused receive has no network",{action:"receive"},[text,text],r=>!r.output.ok&&r.output.paused&&!r.calls.length,{paused:true});
+  await check("paused status has no network",{action:"status"},[text,text],r=>r.output.ok&&r.output.paused&&!r.calls.length,{paused:true});
+  await check("resume saves local preference",{action:"resume"},[text,text],r=>r.output.ok&&!r.output.paused&&r.storage["uniclip-personal.paused.v1"]==="false"&&!r.calls.length,{paused:true});
   return result;
 }
 if (typeof module !== "undefined") module.exports = {runTests};
