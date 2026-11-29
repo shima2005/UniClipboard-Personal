@@ -526,3 +526,21 @@ async fn explicit_and_invalid_background_values_do_not_infer_legacy_silent() {
         assert_eq!(read_json(&path), original);
     }
 }
+
+#[tokio::test]
+async fn personal_usage_analytics_defaults_off_and_preserves_explicit_opt_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = settings_path(&dir);
+    let store = DesktopSettingsStore::load(path.clone());
+    assert!(!store.snapshot().await.settings.general.usage_analytics_enabled);
+    assert!(!DesktopSettingsStore::in_memory().snapshot().await.settings.general.usage_analytics_enabled);
+    store.apply(DesktopSettingsPatch {
+        general: GeneralSettingsPatch {
+            usage_analytics_enabled: Some(true),
+            ..Default::default()
+        },
+        ..Default::default()
+    }).await.unwrap();
+    let restarted = DesktopSettingsStore::load(path);
+    assert!(restarted.snapshot().await.settings.general.usage_analytics_enabled);
+}
