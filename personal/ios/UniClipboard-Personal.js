@@ -1,6 +1,7 @@
 // UniClipboard Personal: Scriptable companion for v1 SyncClipboard HTTP.
 // Credentials stay in the local Keychain. No clipboard or credentials are logged.
 const KEY = "uniclip-personal.peers.v1";
+const PAUSE_KEY = "uniclip-personal.paused.v1";
 const PORT = 42720;
 const MAX_TEXT_BYTES = 1024 * 1024;
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -122,6 +123,16 @@ async function setup() {
 }
 async function run(input) {
   if (!input || input.action === "setup") return setup();
+  if (input.action === "pause" || input.action === "resume") {
+    const paused = input.action === "pause";
+    Keychain.set(PAUSE_KEY, paused ? "true" : "false");
+    return {ok:true,paused};
+  }
+  const paused = Keychain.contains(PAUSE_KEY) && Keychain.get(PAUSE_KEY) === "true";
+  if (paused) {
+    if (input.action === "status") return {ok:true,paused:true,devices:[]};
+    return {ok:false,paused:true,error:"同期は一時停止中です"};
+  }
   if (!Keychain.contains(KEY)) throw Error("Scriptableで先に接続設定を実行してください");
   const peers = JSON.parse(Keychain.get(KEY));
   if (!Array.isArray(peers) || !peers.length || !peers.every(validPeer)) throw Error("接続設定をやり直してください");
@@ -135,7 +146,7 @@ async function run(input) {
   }
   const file = input.action === "sendFile" ? filePayload(input) : null;
   const results = await Promise.all(selected.map(probe));
-  if (input.action === "status") return {ok:true,devices:results.map(r=>({name:r.peer.label,online:r.ok}))};
+  if (input.action === "status") return {ok:true,paused:false,devices:results.map(r=>({name:r.peer.label,online:r.ok}))};
   if (input.action === "send" || input.action === "sendFile") {
     const receiver = results.find(r=>r.ok);
     if (!receiver) throw Error("接続可能なPCがありません");
@@ -150,6 +161,11 @@ async function run(input) {
     }
     catch (_) { throw Error("送信結果を確認できません。PCを確認してから再実行してください"); }
     return {ok:true,device:receiver.peer.label};
+  }
+  const available = results.filter(r=>r.ok && r.doc && (r.doc.hasData || r.doc.text));
+  if (!input.target && available.length > 1 && !available.every(r=>sameContent(available[0].doc,r.doc))) {
+    return {ok:false,code:"choose_target",error:"PC間で内容が異なります。端末を選択してください",
+      candidates:available.map(r=>({name:r.peer.label,type:r.doc.type}))};
   }
   const chosen = pickReceive(results,input.target);
   if (chosen.doc.type === "Image" || chosen.doc.type === "File") {
