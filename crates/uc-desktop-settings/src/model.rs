@@ -220,7 +220,7 @@ impl Default for GeneralSettings {
             theme_overrides_light: BTreeMap::new(),
             theme_overrides_dark: BTreeMap::new(),
             language: None,
-            usage_analytics_enabled: true,
+            usage_analytics_enabled: false,
             debug_mode: false,
         }
     }
