@@ -7,8 +7,8 @@
 - Product analytics and Rust diagnostics are opt-in by default, including their pre-settings runtime gates. Explicitly persisted consent is preserved.
 - `ios/UniClipboard-Personal.js`: Scriptable companion with local Keychain credentials, authenticated parallel probes, reachable-PC selection, text, image and single-file transfer, optional target, and connection status.
 - Binary upload: PUT file followed by PUT metadata to the same PC. Binary retrieval checks expected size and re-reads metadata to detect a changed clipboard. No automatic retry of ambiguous uploads. Base64 is passed in memory to/from Shortcuts; this script creates no persistent payload file.
-- If two PCs have different current clips, require an explicit target; the v1 mobile API does not expose a reliable global copy timestamp.
-- Mobile guard blocks likely OTPs, credential assignments, token patterns, private keys and some sensitive filenames. It cannot detect arbitrary passwords, sensitive file contents or desktop capture.
+- If two PCs have different current clips, return `code: choose_target` and a device/type candidate list without clip content; v1's mobile API does not expose a reliable global copy timestamp. Mobile pause/resume is persisted in local Keychain; no network requests are made while paused.
+- Mobile guard blocks likely OTPs, credential assignments, token patterns, private keys and some sensitive filenames. Windows capture now checks OS privacy markers, clipboard-owner executable exclusions and plain-text heuristics before exposing a snapshot to Engine. It cannot reliably recognize arbitrary passwords, browser extension owners, unknown owners, rich-text-only secrets or sensitive file contents. This is not a guarantee that all Engine ingestion paths are protected.
 - `windows/Protect-MobileGateway.ps1`: opt-in, preview-first Windows Firewall rule plan scoped to TCP 42720, current Tailscale local IPv4, tailnet remote addresses and adapter. No rules are installed unless explicitly applied.
 
 ## Setup (prototype; synthetic data only until network boundary is verified)
@@ -21,20 +21,28 @@
    - Send text: `{"action":"send","text":"<Clipboard or share sheet text>"}`.
    - Send photo/file: configure the shortcut to accept one file/image from the share sheet; obtain its name (with extension), Base64 Encode the contents without line breaks, and pass `{"action":"sendFile","name":"<name>","base64":"<encoded file>"}`. Run in App for memory-heavy actions. Initial cap: 10 MiB decoded; no folder or multi-file support.
    - Receive: `{"action":"receive"}`. If output `ok` is false, show its error and leave the clipboard unchanged. If `type` is Text, copy `text`. If Image or File, Base64 Decode `base64`, set the name from `name`, and offer Quick Look / Save File / Share as appropriate. Avoid automatically saving into cloud storage. Show a completion notification with the device name, not clipboard content.
-   - Optional: set `target` to `PC 1` or `PC 2`; `{"action":"status"}` returns authenticated reachability; `{"action":"setup"}` configures devices.
+   - Optional: set `target` to `PC 1` or `PC 2`; on `code: choose_target`, use Choose from List on candidate names and rerun Receive with that target. `{"action":"status"}` returns authenticated reachability; `{"action":"setup"}` configures devices; `{"action":"pause"}` / `{"action":"resume"}` toggle local mobile sync. Check `ok` before changing the clipboard.
 6. Assign the shortcuts to Back Tap or iPad Control Center on supported OS versions. Test with synthetic text, an image and a small file before normal use.
 
 ## Existing settings
 
 Retention: seven days, auto-clear enabled, skip pinned. Startup: normal mode, launch at login, start in background. Sync: automatic enabled. Privacy: verify both switches are off (especially for migrated profiles). Use the existing history/search/filters/Quick Panel/file transfer.
 
+## Windows capture privacy
+
+The Windows platform capture adapter respects ExcludeClipboardContentFromMonitorProcessing, Clipboard Viewer Ignore and the CanIncludeInClipboardHistory/CanUploadToCloudClipboard DWORD flags (anything other than an explicit one is treated conservatively). It discards the observation if the clipboard sequence changes during capture. The default excluded executable names include 1Password, Bitwarden, KeePass, KeePassXC and Enpass. To extend this list, set the user environment variable `UC_PERSONAL_EXCLUDED_APPS` to semicolon-separated executable basenames (e.g. `example.exe;another.exe`) and fully restart the application/daemon. No environment setting has been applied.
+
+The plain-text heuristic deliberately excludes digit-only strings of 4–8 digits, so some ordinary numbers will also be excluded. Clipboard ownership may be unknown or indirect; in that case the marker/content heuristics still apply, but executable attribution is not reliable. The adapter does not clear or change the OS clipboard. Native compilation and real capture tests remain required: use synthetic 6-digit OTP, harmless normal text, a protected clipboard marker, a configured test app, an image and a rapid clipboard change; verify protected observations do not appear in either PC's history. Existing history is not retroactively removed.
+
 ## Remaining
 
 - Windows build, firewall syntax/runtime/negative network verification, actual Scriptable/Shortcuts acceptance and notification configuration.
-- Global history reconciliation, shared pin/delete state, desktop sensitive-source guard. v1 mobile API exposes latest content only; its history compatibility endpoints cannot provide real history. The v1 desktop Engine is a separate pinned dependency.
+- Global history reconciliation and shared pin/delete state; v1 mobile API exposes latest content only. The desktop Engine is a separate pinned dependency (`40c5ebf604a874647c46d4d0023dd2d795674a31`) and must own these changes; no parallel plaintext database. Upstream Engine is read-only to this account; no personal Engine fork is available. A separate fork or an explicit decision to use the existing online-only history behavior is needed.
 - Mobile-to-mobile remote sync without an online PC is not implemented. Native Shortcut-only distribution is not implemented; Scriptable is the temporary runtime.
 - Binary receive size and metadata checks do not cryptographically verify the downloaded bytes. A client-side download memory cap cannot be guaranteed if a server lies about response length.
 
 ## Verification
 
 Previous increment: seven pure logic assertions and eight mocked text scenarios passed. Current increment: `node personal/tests/mobile-companion.test.cjs` equivalent harness executed against the committed Scriptable source (22/22 passed). Includes offline fallback, conflict, OTP rejection, upload ordering, ambiguous failure, binary decoding, unsafe filenames, size mismatch, metadata change and redirect suppression. No real networking or native compilation. Rust regression tests are present but not executed here. PowerShell is not installed in this environment.
+
+Current increment: 27/27 synthetic mobile regression scenarios passed before commit, including pause/resume with zero network calls and conflict candidate output. Windows marker, app-name and text heuristic tests added to the Windows platform module; not compiled or executed here. No changes to main, real devices or permissions.
