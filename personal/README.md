@@ -34,6 +34,14 @@ The Windows platform capture adapter respects ExcludeClipboardContentFromMonitor
 
 The plain-text heuristic deliberately excludes digit-only strings of 4–8 digits, so some ordinary numbers will also be excluded. Clipboard ownership may be unknown or indirect; in that case the marker/content heuristics still apply, but executable attribution is not reliable. The adapter does not clear or change the OS clipboard. Native compilation and real capture tests remain required: use synthetic 6-digit OTP, harmless normal text, a protected clipboard marker, a configured test app, an image and a rapid clipboard change; verify protected observations do not appear in either PC's history. Existing history is not retroactively removed.
 
+## Personal history preview
+
+The optional `POST /api/personal/history` route uses the existing Engine ListHistoryEntries operation, protected by the existing mobile Basic Auth middleware. The route is disabled unless the daemon inherits `UC_PERSONAL_HISTORY_ENABLED=1`. Enable only after verifying Tailscale gateway isolation and reviewing all registered mobile credentials: enabling grants those credentials read access to history previews, not just the current clipboard. No persistent mobile cache, no write/delete/pin mutation, and no raw clipboard details. The response contains at most 50 entries, previews capped at 160 Unicode characters, and no-store cache control.
+
+The Scriptable action `{"action":"history"}` combines up to four pages (200 entries) from each reachable PC in memory, orders favorites first then active time, and displays only entries active within seven days plus older favorites. Optional parameters: `query` (preview substring), `kind` (Engine content type), `pinnedOnly`, and `target`. Results mark offline/unavailable/truncated pages as partial. Do not treat equal previews as equal content: duplicates across PCs remain until stable identity is available. This is a view over PC history, not full history replication; no guarantee that all favorites fit within the bounded scan. Older items are hidden, not deleted by this action. Existing seven-day retention and skip-pinned settings remain the cleanup owner.
+
+Engine fork `feature/personal-v1` contains the history convergence plan. No Engine code or desktop dependency revision has changed yet because the first slice reuses the existing API. Full offline catch-up, stable-ID deduplication, shared favorite/unfavorite and old binary retrieval remain pending.
+
 ## Remaining
 
 - Windows build, firewall syntax/runtime/negative network verification, actual Scriptable/Shortcuts acceptance and notification configuration.
@@ -46,3 +54,5 @@ The plain-text heuristic deliberately excludes digit-only strings of 4–8 digit
 Previous increment: seven pure logic assertions and eight mocked text scenarios passed. Current increment: `node personal/tests/mobile-companion.test.cjs` equivalent harness executed against the committed Scriptable source (22/22 passed). Includes offline fallback, conflict, OTP rejection, upload ordering, ambiguous failure, binary decoding, unsafe filenames, size mismatch, metadata change and redirect suppression. No real networking or native compilation. Rust regression tests are present but not executed here. PowerShell is not installed in this environment.
 
 Current increment: 27/27 synthetic mobile regression scenarios passed before commit, including pause/resume with zero network calls and conflict candidate output. Windows marker, app-name and text heuristic tests added to the Windows platform module; not compiled or executed here. No changes to main, real devices or permissions.
+
+History increment: synthetic mobile regression suite 35/35 passed, including merged view, partial results, seven-day filtering, older favorites, preview search, type filtering, pause and bounded pagination. A Rust HTTP auth regression test was added but not run. No desktop build, real credentials, actual history or device testing performed.
