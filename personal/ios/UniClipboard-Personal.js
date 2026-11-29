@@ -133,7 +133,7 @@ async function queryHistory(peers, input) {
           if (q && !item.preview.toLocaleLowerCase().includes(q)) continue;
           rows.push({device:peer.label,entryId:item.entryId,preview:item.preview,
             type:item.contentType,activeTimeMs:item.activeTimeMs,pinned:item.isFavorited,
-            sizeBytes:item.sizeBytes});
+            sizeBytes:item.sizeBytes,contentId:typeof item.contentId === "string" && /^blake3v1:[0-9a-f]{64}$/.test(item.contentId) ? item.contentId : null});
         }
         if (page.nextOffset === null) return {device:peer.label,ok:true,partial:false,rows};
         offset = page.nextOffset;
@@ -141,8 +141,22 @@ async function queryHistory(peers, input) {
       return {device:peer.label,ok:true,partial:true,rows};
     } catch (_) { return {device:peer.label,ok:offset>0,partial:true,rows}; }
   }));
-  const items = results.flatMap(r=>r.rows).sort((a,b)=>Number(b.pinned)-Number(a.pinned)||b.activeTimeMs-a.activeTimeMs||a.device.localeCompare(b.device));
-  // Preview equality is not content identity; do not merge distinct entries.
+  const rows = results.flatMap(r=>r.rows).sort((a,b)=>Number(b.pinned)-Number(a.pinned)||b.activeTimeMs-a.activeTimeMs||a.device.localeCompare(b.device));
+  const merged = new Map();
+  for (const row of rows) {
+    // Stable stored identity only. Legacy/missing identities remain separate.
+    const key = row.contentId ? JSON.stringify([row.type,row.contentId]) : JSON.stringify([row.device,row.entryId]);
+    const existing = merged.get(key);
+    const copy = {device:row.device,entryId:row.entryId,pinned:row.pinned};
+    if (existing) {
+      existing.copies.push(copy);
+      existing.pinned = existing.pinned || row.pinned;
+      existing.activeTimeMs = Math.max(existing.activeTimeMs,row.activeTimeMs);
+    } else {
+      merged.set(key,{...row,copies:[copy]});
+    }
+  }
+  const items = [...merged.values()].sort((a,b)=>Number(b.pinned)-Number(a.pinned)||b.activeTimeMs-a.activeTimeMs||a.device.localeCompare(b.device));
   return {ok:results.some(r=>r.ok),partial:results.some(r=>r.partial),
     devices:results.map(r=>({name:r.device,available:r.ok,partial:r.partial})),items};
 }
