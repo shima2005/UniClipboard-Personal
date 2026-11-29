@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url'
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const REPOSITORY_ROOT = resolve(SCRIPT_DIR, '../..')
-const ENGINE_REPOSITORY = 'https://github.com/UniClipboard/Engine.git'
+const ENGINE_REPOSITORY = 'https://github.com/shima2005/UniClipboard-Engine-Personal.git'
+const UPSTREAM_ENGINE_REPOSITORY = 'https://github.com/UniClipboard/Engine.git'
 
 const MIGRATED_PACKAGES = new Set([
   'uc-engine',
@@ -169,7 +170,11 @@ function checkRepositoryBoundary(metadata, { checkPaths = true } = {}) {
   const engineSources = new Set(
     metadata.packages
       .map(candidate => candidate.source)
-      .filter(source => source?.startsWith(`git+${ENGINE_REPOSITORY}`))
+      .filter(
+        source =>
+          source?.startsWith(`git+${ENGINE_REPOSITORY}?`) ||
+          source?.startsWith(`git+${UPSTREAM_ENGINE_REPOSITORY}?`)
+      )
   )
   if (engineSources.size !== 1 || !engineSources.has(enginePin.resolvedSource)) {
     addProblem(
@@ -310,7 +315,8 @@ function checkGuiGraph(guiGraph) {
     lines
       .filter(
         line =>
-          line.includes('github.com/UniClipboard/Engine') ||
+          line.includes(ENGINE_REPOSITORY) ||
+          line.includes(UPSTREAM_ENGINE_REPOSITORY) ||
           MIGRATED_PACKAGES.has(line.split(' ')[0])
       )
       .map(line => line.replace(/ \(\*\)$/, ''))
@@ -370,6 +376,15 @@ function runNegativeFixtures(metadata, sources) {
     changed => {
       const engine = dependency(workspacePackageByName(changed, 'uc-observability'), 'uc-engine')
       engine.source = `git+${ENGINE_REPOSITORY}?tag=v0.20.0-rc.5`
+    },
+    metadata,
+    sources
+  )
+  expectRejected(
+    'upstream Engine source in a Personal workspace',
+    changed => {
+      const engine = dependency(workspacePackageByName(changed, 'uc-daemon'), 'uc-engine')
+      engine.source = engine.source.replace(ENGINE_REPOSITORY, UPSTREAM_ENGINE_REPOSITORY)
     },
     metadata,
     sources
