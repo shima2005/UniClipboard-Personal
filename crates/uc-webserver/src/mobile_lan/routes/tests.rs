@@ -711,3 +711,14 @@ async fn content_availability_missing_query_param_returns_400() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn personal_history_requires_authentication() {
+    let core = build_test_core_with_seeded_device("mobile_alice", "wonderland").await;
+    let app = build_app(core);
+    let resp = app.oneshot(Request::builder().method("POST")
+        .uri("/api/personal/history")
+        .header("content-type", "application/json")
+        .body(Body::from("{}")).unwrap()).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
