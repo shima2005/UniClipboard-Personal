@@ -16,13 +16,12 @@
 //!
 //! ## 默认值
 //!
-//! 默认 `true`，理由与 `telemetry_gate` 一致：进程启动到第一次 settings
-//! 加载之间产生的事件不应被静默丢弃；`uc-bootstrap` 在 init 阶段读取磁盘
-//! 上的持久化偏好后会立即覆盖默认值。
+//! 默认 `false`：在读取持久化偏好前不发送使用情况统计。
+//! `uc-bootstrap` 在 init 阶段读取磁盘上的持久化偏好后更新该值。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-static ANALYTICS_ENABLED: AtomicBool = AtomicBool::new(true);
+static ANALYTICS_ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// 返回当前"使用情况统计"开关是否打开。
 ///
@@ -49,10 +48,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_is_true_to_avoid_dropping_pre_init_events() {
-        // 防御性重置——同一进程内其他测试可能改过该静态值。
-        set_analytics_enabled(true);
-        assert!(is_analytics_enabled());
+    fn disabled_gate_drops_events() {
+        set_analytics_enabled(false);
+        assert!(!is_analytics_enabled());
     }
 
     #[test]
@@ -78,6 +76,6 @@ mod tests {
 
         // 还原默认值，避免污染后续测试。
         crate::telemetry_gate::set_telemetry_enabled(true);
-        set_analytics_enabled(true);
+        set_analytics_enabled(false);
     }
 }
