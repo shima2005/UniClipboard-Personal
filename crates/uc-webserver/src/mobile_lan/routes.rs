@@ -44,6 +44,7 @@ mod content_availability;
 mod file;
 mod health;
 mod history;
+mod personal_history;
 mod sse;
 mod sync_doc;
 
@@ -142,6 +143,7 @@ fn build_protected_router(
                 .layer(DefaultBodyLimit::max(common::FILE_UPLOAD_DISK_SANITY_LIMIT)),
         )
         .route("/api/history/query", post(history::query_history_records))
+        .route("/api/personal/history", post(personal_history::list))
         .route(
             "/api/history/statistics",
             get(history::get_history_statistics),
