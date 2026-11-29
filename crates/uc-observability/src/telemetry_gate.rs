@@ -12,10 +12,8 @@
 //!
 //! ## Default
 //!
-//! Defaults to `true` so events emitted between process start and the first
-//! settings load are NOT silently dropped — `uc-bootstrap` reads the
-//! persisted preference from disk during init and overrides the default
-//! before any user-visible event would normally be processed.
+//! Defaults to `false` until the persisted preference is loaded. A fresh
+//! personal profile does not send diagnostics without explicit opt-in.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
@@ -46,8 +44,8 @@ fn load_preference(path: &Path, legacy_path: &Path) -> anyhow::Result<bool> {
                 Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)?
                     .pointer("/general/telemetry_enabled")
                     .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(true),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                    .unwrap_or(false),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
                 Err(error) => return Err(error.into()),
             };
             write_preference(path, enabled)?;
@@ -82,7 +80,7 @@ pub fn save_preference(enabled: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-static TELEMETRY_ENABLED: AtomicBool = AtomicBool::new(true);
+static TELEMETRY_ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// Returns whether the user-facing telemetry switch is currently on.
 ///
@@ -130,6 +128,18 @@ mod tests {
     }
 
     #[test]
+    fn missing_preferences_default_off_and_explicit_legacy_opt_in_is_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("settings.json");
+        let path = dir.path().join("desktop-telemetry.json");
+        assert!(!load_preference(&path, &legacy).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "false");
+        let other = dir.path().join("opted-in.json");
+        std::fs::write(&legacy, r#"{"general":{"telemetry_enabled":true}}"#).unwrap();
+        assert!(load_preference(&other, &legacy).unwrap());
+    }
+
+    #[test]
     fn corrupt_preference_is_not_replaced_with_enabled_default() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("desktop-telemetry.json");
@@ -139,11 +149,10 @@ mod tests {
     }
 
     #[test]
-    fn default_is_true_to_avoid_dropping_pre_init_events() {
+    fn disabled_gate_drops_pre_init_events() {
         let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // Reset to default in case prior test mutated; then assert.
-        set_telemetry_enabled(true);
-        assert!(is_telemetry_enabled());
+        set_telemetry_enabled(false);
+        assert!(!is_telemetry_enabled());
     }
 
     #[test]
