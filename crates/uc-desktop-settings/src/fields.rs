@@ -178,7 +178,7 @@ pub(crate) const SCALARS: &[Scalar] = &[
         "usageAnalyticsEnabled",
         Some(("general", "usage_analytics_enabled")),
         Kind::Bool,
-        true
+        false
     ),
     scalar!(
         GENERAL,
