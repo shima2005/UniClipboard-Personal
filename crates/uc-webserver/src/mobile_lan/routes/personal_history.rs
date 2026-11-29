@@ -18,6 +18,7 @@ pub(super) struct HistoryRequest {
 #[serde(rename_all = "camelCase")]
 struct Item {
     entry_id: String,
+    content_id: Option<String>,
     preview: String,
     content_type: String,
     active_time_ms: i64,
@@ -52,6 +53,7 @@ pub(super) async fn list(
         .then_some(input.offset + u64::from(LIMIT));
     let items = entries.into_iter().map(|entry| Item {
         entry_id: entry.entry_id,
+        content_id: entry.content_id,
         preview: entry.preview.chars().take(160).collect(),
         content_type: entry.content_type,
         active_time_ms: entry.active_time_ms,
