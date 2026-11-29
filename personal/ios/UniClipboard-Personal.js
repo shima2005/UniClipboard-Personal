@@ -3,6 +3,7 @@
 const KEY = "uniclip-personal.peers.v1";
 const PORT = 42720;
 const MAX_TEXT_BYTES = 1024 * 1024;
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
 function tailnetAddress(ip) {
   if (typeof ip !== "string" || !/^100\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(ip)) return false;
@@ -30,6 +31,32 @@ function payload(text, byteLength) {
   if (byteLength > MAX_TEXT_BYTES) throw Error("テキストが1MiBを超えています");
   return {type:"Text", text, hasData:false, size:byteLength};
 }
+function safeName(name) {
+  if (typeof name !== "string" || !name.trim() || name.length > 180
+      || /[\/\\:\x00-\x1f\x7f]/.test(name) || name === "." || name === ".."
+      || /[. ]$/.test(name) || /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(name))
+    throw Error("ファイル名が無効です");
+  if (/(?:^\.env(?:\.|$)|\.(?:pem|key|pfx|p12|kdbx)$|^id_(?:rsa|ed25519)(?:\.|$))/i.test(name))
+    throw Error("機密ファイルの可能性があるため同期を中止しました");
+  return name;
+}
+function base64Size(value) {
+  if (typeof value !== "string" || !value.length || value.length > Math.ceil(MAX_FILE_BYTES / 3) * 4
+      || value.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(value)
+      || /=/.test(value.slice(0,-2)) || !/^[A-Za-z0-9+/]*={0,2}$/.test(value))
+    throw Error("ファイルデータが無効、または10MiBを超えています");
+  const bytes = value.length / 4 * 3 - (value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0);
+  if (bytes <= 0 || bytes > MAX_FILE_BYTES) throw Error("ファイルサイズが上限を超えています");
+  return bytes;
+}
+function filePayload(input) {
+  const name = safeName(input.name);
+  const size = base64Size(input.base64);
+  const type = /\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|heif)$/i.test(name) ? "Image" : "File";
+  const data = Data.fromBase64String(input.base64);
+  if (!data) throw Error("ファイルを読み込めません");
+  return {meta:{type,text:name,dataName:name,hasData:true,size},data};
+}
 function sameContent(a,b) {
   if (a.type !== b.type) return false;
   if (a.contentId && b.contentId) return a.contentId === b.contentId;
@@ -50,18 +77,18 @@ function pickReceive(results, target) {
   }
   return available[0];
 }
-async function request(peer, path, method, body) {
+async function request(peer, path, method, body, binary = false) {
   if (!validPeer(peer)) throw Error("接続設定が不正です");
   const req = new Request("http://" + peer.ip + ":" + PORT + path);
   req.method = method;
-  req.timeoutInterval = method === "PUT" ? 15 : 4;
+  req.timeoutInterval = binary ? 30 : method === "PUT" ? 15 : 4;
   req.onRedirect = () => null;
   req.headers = {Authorization: "Basic " + Data.fromString(peer.user + ":" + peer.password).toBase64String()};
   if (body !== undefined) {
-    req.headers = {...req.headers, "Content-Type":"application/json"};
-    req.body = JSON.stringify(body);
+    req.headers = {...req.headers, "Content-Type":binary ? "application/octet-stream" : "application/json"};
+    req.body = binary ? body : JSON.stringify(body);
   }
-  const raw = await req.loadString();
+  const raw = binary ? await req.load() : await req.loadString();
   const status = req.response && req.response.statusCode;
   if (!(status >= 200 && status < 300)) throw Error("HTTP request failed");
   return raw;
@@ -98,7 +125,7 @@ async function run(input) {
   if (!Keychain.contains(KEY)) throw Error("Scriptableで先に接続設定を実行してください");
   const peers = JSON.parse(Keychain.get(KEY));
   if (!Array.isArray(peers) || !peers.length || !peers.every(validPeer)) throw Error("接続設定をやり直してください");
-  if (!["send","receive","status"].includes(input.action)) throw Error("未対応の操作です");
+  if (!["send","sendFile","receive","status"].includes(input.action)) throw Error("未対応の操作です");
   if (input.target && !peers.some(p => p.label === input.target)) throw Error("指定端末が見つかりません");
   const selected = input.target ? peers.filter(p => p.label === input.target) : peers;
   let body;
@@ -106,20 +133,43 @@ async function run(input) {
     if (typeof input.text !== "string") throw Error("ショートカットからテキストを渡してください");
     body = payload(input.text, Data.fromString(input.text).getBytes().length);
   }
+  const file = input.action === "sendFile" ? filePayload(input) : null;
   const results = await Promise.all(selected.map(probe));
   if (input.action === "status") return {ok:true,devices:results.map(r=>({name:r.peer.label,online:r.ok}))};
-  if (input.action === "send") {
+  if (input.action === "send" || input.action === "sendFile") {
     const receiver = results.find(r=>r.ok);
     if (!receiver) throw Error("接続可能なPCがありません");
     // Do not retry a PUT after ambiguous failure: the first PC may have accepted it.
-    try { await request(receiver.peer,"/SyncClipboard.json","PUT",body); }
+    try {
+      if (file) {
+        await request(receiver.peer,"/file/"+encodeURIComponent(file.meta.dataName),"PUT",file.data,true);
+        await request(receiver.peer,"/SyncClipboard.json","PUT",file.meta);
+      } else {
+        await request(receiver.peer,"/SyncClipboard.json","PUT",body);
+      }
+    }
     catch (_) { throw Error("送信結果を確認できません。PCを確認してから再実行してください"); }
     return {ok:true,device:receiver.peer.label};
   }
   const chosen = pickReceive(results,input.target);
-  if (chosen.doc.type !== "Text" || chosen.doc.hasData) throw Error("この試作版はテキストのみに対応しています");
+  if (chosen.doc.type === "Image" || chosen.doc.type === "File") {
+    const name = safeName(chosen.doc.dataName);
+    const size = chosen.doc.size;
+    if (!chosen.doc.hasData || !Number.isSafeInteger(size) || size <= 0 || size > MAX_FILE_BYTES)
+      throw Error("取得できるファイルは10MiBまでです");
+    if (!chosen.doc.contentId && !chosen.doc.hash) throw Error("ファイルの識別情報がありません");
+    const data = await request(chosen.peer,"/file/"+encodeURIComponent(name),"GET",undefined,true);
+    const base64 = data.toBase64String();
+    if (base64Size(base64) !== size) throw Error("ファイルサイズが一致しません");
+    const current = await probe(chosen.peer);
+    if (!current.ok || !sameContent(chosen.doc,current.doc) || current.doc.dataName !== name
+        || current.doc.size !== size || (chosen.doc.hash && current.doc.hash !== chosen.doc.hash))
+      throw Error("取得中にPCのクリップボードが変わりました。再実行してください");
+    return {ok:true,device:chosen.peer.label,type:chosen.doc.type,name,base64};
+  }
+  if (chosen.doc.type !== "Text" || chosen.doc.hasData) throw Error("この試作版は単一ファイルのみ対応しています");
   if (sensitive(chosen.doc.text)) throw Error("機密情報の可能性があるため受信を中止しました");
-  return {ok:true,device:chosen.peer.label,text:chosen.doc.text};
+  return {ok:true,device:chosen.peer.label,type:"Text",text:chosen.doc.text};
 }
 async function main() {
   let input = args.shortcutParameter;
@@ -127,7 +177,7 @@ async function main() {
     try { input = JSON.parse(input); } catch (_) { input = {action:input}; }
   }
   try { Script.setShortcutOutput(await run(input)); }
-  catch (error) { Script.setShortcutOutput({ok:false,error:error.message || "処理に失敗しました"}); }
+  catch (error) { Script.setShortcutOutput({ok:false,error: error.message && /[\u3000-\u9fff]/.test(error.message) ? error.message : "処理に失敗しました"}); }
   Script.complete();
 }
 await main();
