@@ -33,7 +33,7 @@ function payload(text, byteLength) {
 }
 function safeName(name) {
   if (typeof name !== "string" || !name.trim() || name.length > 180
-      || /[\/\\:\x00-\x1f\x7f]/.test(name) || name === "." || name === ".."
+      || /[\/\\:<>|?*"\x00-\x1f\x7f]/.test(name) || name === "." || name === ".."
       || /[. ]$/.test(name) || /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(name))
     throw Error("ファイル名が無効です");
   if (/(?:^\.env(?:\.|$)|\.(?:pem|key|pfx|p12|kdbx)$|^id_(?:rsa|ed25519)(?:\.|$))/i.test(name))
