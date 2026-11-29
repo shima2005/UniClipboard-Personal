@@ -72,7 +72,7 @@ dbg_macro = "warn"
 [workspace.dependencies]
 # All desktop consumers use one immutable Engine revision. Features remain
 # opt-in at each host boundary so LAN compatibility cannot become a default.
-uc-engine = { git = "https://github.com/shima2005/UniClipboard-Engine-Personal.git", rev = "39700573772cbc8dc3c12b065bb2f6772b98147a" }
+uc-engine = { git = "https://github.com/shima2005/UniClipboard-Engine-Personal.git", rev = "524c5a7b77f608011564c0fec6310982f635c987" }
 
 # dev profile:用 line-tables-only 替代完整 dwarf,大幅缩短 link 阶段。
 # 实测 inner-loop 11s → 4s(-65%),target 体积 46GB → 4.4GB(-91%)。
