@@ -7,6 +7,7 @@ use uc_engine::{
     MobileContentAvailabilityInput, MobileCredential, MobileFileUploadHandle, MobileSyncDocument,
     MobileSyncDocumentApplyOutcome, MobileSyncFileReadOutcome, Operation, OperationResult,
     ReadMobileSyncFileInput, RevalidateMobileCredentialInput, SecretString,
+    HistoryEntrySummary, ListHistoryEntriesInput,
 };
 
 const UNEXPECTED_MOBILE_LAN_RESULT_CODE: u32 = 1901;
@@ -169,6 +170,19 @@ impl MobileLanCore {
             },
             #[cfg(test)]
             MobileLanBackend::Test(backend) => backend.check_content_available(snapshot_hash).await,
+        }
+    }
+
+    pub(crate) async fn personal_history(&self, limit: u32, offset: u64) -> Result<Vec<HistoryEntrySummary>, EngineError> {
+        match &self.backend {
+            MobileLanBackend::Engine(engine) => match engine.execute(
+                Operation::ListHistoryEntries(ListHistoryEntriesInput { limit, offset })
+            ).await? {
+                OperationResult::HistoryEntries(entries) => Ok(entries),
+                _ => Err(unexpected_result()),
+            },
+            #[cfg(test)]
+            MobileLanBackend::Test(_) => Ok(Vec::new()),
         }
     }
 
