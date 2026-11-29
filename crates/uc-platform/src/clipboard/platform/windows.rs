@@ -765,6 +765,118 @@ impl WindowsClipboard {
     }
 }
 
+// Respect the producer's Windows clipboard privacy markers, including the
+// convention used by password managers. A malformed/unreadable opt-out flag
+// is treated conservatively. Never read or log the protected payload.
+fn privacy_marker_blocks<F>(formats: &[String], mut read: F) -> bool
+where
+    F: FnMut(&str) -> Option<Vec<u8>>,
+{
+    for format in formats {
+        if format.eq_ignore_ascii_case("ExcludeClipboardContentFromMonitorProcessing")
+            || format.eq_ignore_ascii_case("Clipboard Viewer Ignore")
+        {
+            return true;
+        }
+        if format.eq_ignore_ascii_case("CanIncludeInClipboardHistory")
+            || format.eq_ignore_ascii_case("CanUploadToCloudClipboard")
+        {
+            match read(format).as_deref() {
+                Some([1, 0, 0, 0]) => {}
+                _ => return true,
+            }
+        }
+    }
+    false
+}
+
+fn windows_privacy_blocks(ctx: &ClipboardContext) -> Result<bool> {
+    let formats = ctx.available_formats().map_err(|_| anyhow::anyhow!("clipboard format enumeration failed"))?;
+    Ok(privacy_marker_blocks(&formats, |name| ctx.get_buffer(name).ok()))
+}
+
+// Conservative local text heuristic. This cannot recognize arbitrary passwords.
+fn likely_sensitive_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    if (4..=8).contains(&trimmed.len()) && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("private key-----") {
+        return true;
+    }
+    let token_prefixes = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "sk-"];
+    if trimmed.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .any(|word| token_prefixes.iter().any(|prefix| {
+            word.starts_with(prefix) && word.len() >= prefix.len() + 20
+        }))
+    {
+        return true;
+    }
+    for line in lower.lines() {
+        if let Some((key, value)) = line.split_once([':', '=', '：']) {
+            if !value.trim().is_empty() && matches!(
+                key.trim(),
+                "password" | "passwd" | "api_key" | "api key" | "access_token" | "secret" |
+                "パスワード" | "otp" | "verification code" | "認証コード" | "確認コード"
+            ) {
+                return true;
+            }
+        }
+        if ["認証コード", "確認コード", "verification code", "one-time code"]
+            .iter().any(|marker| line.contains(marker))
+            && line.split(|c: char| !c.is_ascii_digit()).any(|digits| (4..=8).contains(&digits.len()))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn snapshot_has_sensitive_text(snapshot: &SystemClipboardSnapshot) -> bool {
+    snapshot.representations.iter().any(|rep| {
+        let is_plain = rep.mime.as_ref().is_some_and(|mime| mime.is_text_plain())
+            || rep.format_id.as_str() == "text";
+        is_plain && rep.inline_bytes().and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .is_some_and(likely_sensitive_text)
+    })
+}
+
+fn suppressed_snapshot() -> SystemClipboardSnapshot {
+    SystemClipboardSnapshot {
+        ts_ms: chrono::Utc::now().timestamp_millis(),
+        representations: Vec::new(),
+        file_content_digests: Vec::new(),
+        file_set_v1_component: None,
+    }
+}
+
+#[cfg(test)]
+mod personal_privacy_tests {
+    use super::*;
+
+    #[test]
+    fn marker_presence_and_dword_opt_out() {
+        let formats = |name: &str| vec![name.to_owned()];
+        assert!(privacy_marker_blocks(&formats("ExcludeClipboardContentFromMonitorProcessing"), |_| None));
+        assert!(privacy_marker_blocks(&formats("Clipboard Viewer Ignore"), |_| None));
+        assert!(privacy_marker_blocks(&formats("CanIncludeInClipboardHistory"), |_| Some(vec![0,0,0,0])));
+        assert!(privacy_marker_blocks(&formats("CanUploadToCloudClipboard"), |_| None));
+        assert!(!privacy_marker_blocks(&formats("CanUploadToCloudClipboard"), |_| Some(vec![1,0,0,0])));
+        assert!(!privacy_marker_blocks(&formats("CF_UNICODETEXT"), |_| None));
+    }
+
+    #[test]
+    fn sensitive_text_examples() {
+        for value in ["123456", "認証コード：123456", "password=example", "-----BEGIN PRIVATE KEY-----", "ghp_abcdefghijklmnopqrstuvwxyz"] {
+            assert!(likely_sensitive_text(value));
+        }
+        for value in ["こんにちは", "https://example.org", "123", "password reset instructions", "2026-11-29"] {
+            assert!(!likely_sensitive_text(value));
+        }
+    }
+}
+
 #[async_trait]
 impl SystemClipboard for WindowsClipboard {
     fn read_snapshot(&self) -> Result<SystemClipboardSnapshot> {
@@ -777,7 +889,15 @@ impl SystemClipboard for WindowsClipboard {
                     poison.to_string()
                 )
             })?;
+            if windows_privacy_blocks(&ctx)? {
+                debug!("Clipboard observation excluded by Windows privacy marker");
+                return Ok(suppressed_snapshot());
+            }
             let mut snapshot = CommonClipboardImpl::read_snapshot(&mut ctx)?;
+            if windows_privacy_blocks(&ctx)? || snapshot_has_sensitive_text(&snapshot) {
+                debug!("Clipboard observation excluded by Personal privacy guard");
+                return Ok(suppressed_snapshot());
+            }
 
             // Check if clipboard-rs already captured an image
             let has_image = snapshot
@@ -799,6 +919,7 @@ impl SystemClipboard for WindowsClipboard {
             // double clipboard open (clipboard-rs may still hold it internally).
             drop(ctx);
 
+            // Recheck after the native fallback: it opens the clipboard again.
             match read_image_windows_as_png() {
                 Ok(png_bytes) => {
                     info!(
@@ -821,6 +942,11 @@ impl SystemClipboard for WindowsClipboard {
                 }
             }
 
+            let ctx = self.inner.lock().map_err(|_| anyhow::anyhow!("clipboard context lock failed"))?;
+            if windows_privacy_blocks(&ctx)? {
+                debug!("Clipboard observation excluded after native image fallback");
+                return Ok(suppressed_snapshot());
+            }
             debug!(
                 formats = snapshot.representations.len(),
                 total_size_bytes = snapshot.total_size_bytes(),
