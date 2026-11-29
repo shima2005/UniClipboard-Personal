@@ -95,6 +95,16 @@ async function runTests(source) {
   await check("history unavailable",{action:"history"},[text,text],r=>!r.output.ok&&r.output.partial&&!r.output.items.length);
   await check("history paused no network",{action:"history"},[text,text],r=>!r.output.ok&&!r.calls.length,{paused:true,history});
   await check("history bounded pagination",{action:"history",target:"PC 1"},[text,text],r=>r.output.ok&&r.output.partial&&r.calls.length===4,{history:[Object.fromEntries([0,50,100,150].map(offset=>[offset,{items:[item(String(offset),"page")],nextOffset:offset+50}]))]});
+  const identity="blake3v1:"+"a".repeat(64);
+  const otherIdentity="blake3v1:"+"b".repeat(64);
+  const sharedHistory=[
+    {0:page([{...item("local-a","first",now-1000,true),contentId:identity},{...item("local-b","same preview"),contentId:otherIdentity}])},
+    {0:page([{...item("remote-a","normalized",now),contentId:identity},{...item("remote-b","same preview"),contentId:"blake3v1:"+"c".repeat(64)}])}
+  ];
+  await check("stable ID merges cross-PC rows",{action:"history"},[text,text],r=>r.output.ok&&r.output.items.length===3&&r.output.items[0].copies.length===2&&r.output.items[0].pinned&&r.output.items[0].activeTimeMs===now,{history:sharedHistory});
+  await check("same preview different IDs remain separate",{action:"history"},[text,text],r=>r.output.items.filter(x=>x.preview==="same preview").length===2,{history:sharedHistory});
+  await check("merged rows preserve distinct local IDs",{action:"history"},[text,text],r=>r.output.items[0].copies.map(x=>x.entryId).join(",")==="local-a,remote-a",{history:sharedHistory});
+  await check("malformed identity does not merge",{action:"history"},[text,text],r=>r.output.items.length===2,{history:[{0:page([{...item("a","same"),contentId:"bad"}])},{0:page([{...item("a","same"),contentId:"bad"}])}]});
   return result;
 }
 if (typeof module !== "undefined") module.exports = {runTests};
