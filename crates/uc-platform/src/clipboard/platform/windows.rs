@@ -790,7 +790,45 @@ where
     false
 }
 
+// Resolve the actual clipboard owner, not the current foreground window.
+fn clipboard_owner_executable() -> Option<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::{CloseHandle, HWND};
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+
+    let owner = clipboard_win::get_owner()?;
+    let mut pid = 0u32;
+    // SAFETY: the OS supplies the handle; the output pointer is valid for the call.
+    if unsafe { GetWindowThreadProcessId(HWND(owner.as_ptr()), Some(&mut pid)) } == 0 || pid == 0 {
+        return None;
+    }
+    // SAFETY: request only query access to the identified process.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let mut buffer = vec![0u16; 32768];
+    let mut len = buffer.len() as u32;
+    // SAFETY: buffer is initialized, writable, and len is its capacity in UTF-16 units.
+    let result = unsafe { QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut len) };
+    // SAFETY: handle was opened above and is closed once on every path.
+    let _ = unsafe { CloseHandle(handle) };
+    result.ok()?;
+    let path = String::from_utf16(buffer.get(..len as usize)?).ok()?;
+    std::path::Path::new(&path).file_name()?.to_str().map(str::to_ascii_lowercase)
+}
+
+fn app_is_excluded(executable: &str, custom: &str) -> bool {
+    const DEFAULTS: &[&str] = &["1password.exe", "bitwarden.exe", "keepass.exe", "keepassxc.exe", "keepassxc-proxy.exe", "enpass.exe"];
+    DEFAULTS.iter().any(|name| executable.eq_ignore_ascii_case(name))
+        || custom.split(';').map(str::trim).any(|name| !name.is_empty() && executable.eq_ignore_ascii_case(name))
+}
+
 fn windows_privacy_blocks(ctx: &ClipboardContext) -> Result<bool> {
+    let custom = std::env::var("UC_PERSONAL_EXCLUDED_APPS").unwrap_or_default();
+    if clipboard_owner_executable().is_some_and(|name| app_is_excluded(&name, &custom)) {
+        return Ok(true);
+    }
     let formats = ctx.available_formats().map_err(|_| anyhow::anyhow!("clipboard format enumeration failed"))?;
     Ok(privacy_marker_blocks(&formats, |name| ctx.get_buffer(name).ok()))
 }
@@ -808,7 +846,7 @@ fn likely_sensitive_text(text: &str) -> bool {
     let token_prefixes = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "sk-"];
     if trimmed.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
         .any(|word| token_prefixes.iter().any(|prefix| {
-            word.starts_with(prefix) && word.len() >= prefix.len() + 20
+            word.starts_with(*prefix) && word.len() >= prefix.len() + 20
         }))
     {
         return true;
@@ -824,7 +862,7 @@ fn likely_sensitive_text(text: &str) -> bool {
             }
         }
         if ["認証コード", "確認コード", "verification code", "one-time code"]
-            .iter().any(|marker| line.contains(marker))
+            .iter().any(|marker| line.contains(*marker))
             && line.split(|c: char| !c.is_ascii_digit()).any(|digits| (4..=8).contains(&digits.len()))
         {
             return true;
@@ -867,6 +905,14 @@ mod personal_privacy_tests {
     }
 
     #[test]
+    fn excluded_application_names() {
+        assert!(app_is_excluded("KeePassXC.EXE", ""));
+        assert!(app_is_excluded("test.exe", "other.exe; TEST.EXE "));
+        assert!(!app_is_excluded("mytest.exe", "test.exe"));
+        assert!(!app_is_excluded("notepad.exe", ""));
+    }
+
+    #[test]
     fn sensitive_text_examples() {
         for value in ["123456", "認証コード：123456", "password=example", "-----BEGIN PRIVATE KEY-----", "ghp_abcdefghijklmnopqrstuvwxyz"] {
             assert!(likely_sensitive_text(value));
@@ -889,12 +935,14 @@ impl SystemClipboard for WindowsClipboard {
                     poison.to_string()
                 )
             })?;
+            let initial_sequence = clipboard_win::seq_num();
             if windows_privacy_blocks(&ctx)? {
-                debug!("Clipboard observation excluded by Windows privacy marker");
+                debug!("Clipboard observation excluded by Windows privacy marker or application");
                 return Ok(suppressed_snapshot());
             }
             let mut snapshot = CommonClipboardImpl::read_snapshot(&mut ctx)?;
-            if windows_privacy_blocks(&ctx)? || snapshot_has_sensitive_text(&snapshot) {
+            if initial_sequence != clipboard_win::seq_num()
+                || windows_privacy_blocks(&ctx)? || snapshot_has_sensitive_text(&snapshot) {
                 debug!("Clipboard observation excluded by Personal privacy guard");
                 return Ok(suppressed_snapshot());
             }
@@ -943,7 +991,7 @@ impl SystemClipboard for WindowsClipboard {
             }
 
             let ctx = self.inner.lock().map_err(|_| anyhow::anyhow!("clipboard context lock failed"))?;
-            if windows_privacy_blocks(&ctx)? {
+            if initial_sequence != clipboard_win::seq_num() || windows_privacy_blocks(&ctx)? {
                 debug!("Clipboard observation excluded after native image fallback");
                 return Ok(suppressed_snapshot());
             }
