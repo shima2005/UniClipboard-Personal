@@ -23,11 +23,11 @@ if (-not [Net.IPAddress]::TryParse($ip, [ref]$parsed) -or $parsed.AddressFamily 
 }
 $b = $parsed.GetAddressBytes()
 if ($b[0] -ne 100 -or $b[1] -lt 64 -or $b[1] -gt 127) { throw 'Not a Tailscale IPv4 address.' }
-$matches = @(Get-NetIPAddress -AddressFamily IPv4 -IPAddress $ip)
-if ($matches.Count -ne 1 -or $matches[0].InterfaceAlias -notmatch 'Tailscale') { throw 'Cannot identify a unique Tailscale adapter.' }
-$alias = $matches[0].InterfaceAlias
+$tailAdapters = @(Get-NetIPAddress -AddressFamily IPv4 -IPAddress $ip)
+if ($tailAdapters.Count -ne 1 -or $tailAdapters[0].InterfaceAlias -notmatch 'Tailscale') { throw 'Cannot identify a unique Tailscale adapter.' }
+$alias = $tailAdapters[0].InterfaceAlias
 function Convert-IPv4([uint64]$n) {
-    return (($n -shr 24), (($n -shr 16) -band 255), (($n -shr 8) -band 255), ($n -band 255) -join '.')
+    return (@(($n -shr 24), (($n -shr 16) -band 255), (($n -shr 8) -band 255), ($n -band 255)) -join '.')
 }
 [uint64]$n = ([uint64]$b[0] * 16777216) + ([uint64]$b[1] * 65536) + ([uint64]$b[2] * 256) + $b[3]
 $before = '0.0.0.0-' + (Convert-IPv4 ($n - 1))
