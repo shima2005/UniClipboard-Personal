@@ -29,6 +29,12 @@ async function runTests(source) {
           if (opts.failPath===path) throw Error("timeout");
           return binary?data(""):"";
         }
+        if (path === "/api/personal/history") {
+          const offset = JSON.parse(this.body).offset;
+          const page = opts.history?.[i]?.[offset];
+          if (!page) throw Error("unavailable history");
+          return JSON.stringify(page);
+        }
         if (binary) return data(opts.download || "YWJj");
         const n = reads[i]++;
         return JSON.stringify(n>0 && opts.changed ? opts.changed : states[i]);
@@ -74,6 +80,21 @@ async function runTests(source) {
   await check("paused receive has no network",{action:"receive"},[text,text],r=>!r.output.ok&&r.output.paused&&!r.calls.length,{paused:true});
   await check("paused status has no network",{action:"status"},[text,text],r=>r.output.ok&&r.output.paused&&!r.calls.length,{paused:true});
   await check("resume saves local preference",{action:"resume"},[text,text],r=>r.output.ok&&!r.output.paused&&r.storage["uniclip-personal.paused.v1"]==="false"&&!r.calls.length,{paused:true});
+  const now=Date.now();
+  const item=(entryId,preview,activeTimeMs=now,isFavorited=false,contentType="text")=>({entryId,preview,activeTimeMs,isFavorited,contentType,sizeBytes:preview.length});
+  const page=items=>({items,nextOffset:null});
+  const history=[
+    {0:page([item("a","alpha"),item("b","old",now-8*86400000),item("c","pinned",now-20*86400000,true),item("d","123456")])},
+    {0:page([item("a","alpha"),item("e","beta",now,false,"image")])}
+  ];
+  await check("history union with retention and pin",{action:"history"},[text,text],r=>r.output.ok&&!r.output.partial&&r.output.items.length===4&&r.output.items[0].preview==="pinned"&&r.output.items.filter(x=>x.preview==="alpha").length===2,{history});
+  await check("history search",{action:"history",query:"ALPHA"},[text,text],r=>r.output.ok&&r.output.items.length===2,{history});
+  await check("history type filter",{action:"history",kind:"image"},[text,text],r=>r.output.ok&&r.output.items.length===1&&r.output.items[0].preview==="beta",{history});
+  await check("history pinned filter",{action:"history",pinnedOnly:true},[text,text],r=>r.output.ok&&r.output.items.length===1&&r.output.items[0].pinned,{history});
+  await check("history offline partial",{action:"history"},[null,text],r=>r.output.ok&&r.output.partial&&r.output.items.length===2,{history});
+  await check("history unavailable",{action:"history"},[text,text],r=>!r.output.ok&&r.output.partial&&!r.output.items.length);
+  await check("history paused no network",{action:"history"},[text,text],r=>!r.output.ok&&!r.calls.length,{paused:true,history});
+  await check("history bounded pagination",{action:"history",target:"PC 1"},[text,text],r=>r.output.ok&&r.output.partial&&r.calls.length===4,{history:[Object.fromEntries([0,50,100,150].map(offset=>[offset,{items:[item(String(offset),"page")],nextOffset:offset+50}]))]});
   return result;
 }
 if (typeof module !== "undefined") module.exports = {runTests};
