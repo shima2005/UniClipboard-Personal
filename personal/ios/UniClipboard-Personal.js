@@ -101,6 +101,51 @@ async function probe(peer) {
     return {peer,ok:true,doc};
   } catch (_) { return {peer,ok:false}; }
 }
+// Query only the existing PC history. Never persist returned content locally.
+async function historyPage(peer, offset) {
+  const raw = await request(peer,"/api/personal/history","POST",{offset});
+  const page = JSON.parse(raw);
+  if (!page || !Array.isArray(page.items) || page.items.length > 50
+      || (page.nextOffset !== null && page.nextOffset !== offset + 50))
+    throw Error("履歴の応答が不正です");
+  return page;
+}
+async function queryHistory(peers, input) {
+  const q = typeof input.query === "string" ? input.query.toLocaleLowerCase() : "";
+  const kind = typeof input.kind === "string" ? input.kind.toLowerCase() : "";
+  const results = await Promise.all(peers.map(async peer => {
+    const rows = [];
+    const seen = new Set();
+    let offset = 0;
+    try {
+      // At most 200 entries per PC per invocation; no unbounded scan.
+      for (let n = 0; n < 4; n++) {
+        const page = await historyPage(peer,offset);
+        for (const item of page.items) {
+          if (!item || typeof item.entryId !== "string" || seen.has(item.entryId)
+              || typeof item.preview !== "string" || typeof item.contentType !== "string"
+              || !Number.isSafeInteger(item.activeTimeMs) || typeof item.isFavorited !== "boolean") continue;
+          seen.add(item.entryId);
+          if (sensitive(item.preview)) continue;
+          if (!item.isFavorited && item.activeTimeMs < Date.now()-7*86400000) continue;
+          if (input.pinnedOnly && !item.isFavorited) continue;
+          if (kind && item.contentType.toLowerCase() !== kind) continue;
+          if (q && !item.preview.toLocaleLowerCase().includes(q)) continue;
+          rows.push({device:peer.label,entryId:item.entryId,preview:item.preview,
+            type:item.contentType,activeTimeMs:item.activeTimeMs,pinned:item.isFavorited,
+            sizeBytes:item.sizeBytes});
+        }
+        if (page.nextOffset === null) return {device:peer.label,ok:true,partial:false,rows};
+        offset = page.nextOffset;
+      }
+      return {device:peer.label,ok:true,partial:true,rows};
+    } catch (_) { return {device:peer.label,ok:offset>0,partial:true,rows}; }
+  }));
+  const items = results.flatMap(r=>r.rows).sort((a,b)=>Number(b.pinned)-Number(a.pinned)||b.activeTimeMs-a.activeTimeMs||a.device.localeCompare(b.device));
+  // Preview equality is not content identity; do not merge distinct entries.
+  return {ok:results.some(r=>r.ok),partial:results.some(r=>r.partial),
+    devices:results.map(r=>({name:r.device,available:r.ok,partial:r.partial})),items};
+}
 async function setup() {
   const next = [];
   for (const label of ["PC 1", "PC 2"]) {
@@ -136,9 +181,10 @@ async function run(input) {
   if (!Keychain.contains(KEY)) throw Error("Scriptableで先に接続設定を実行してください");
   const peers = JSON.parse(Keychain.get(KEY));
   if (!Array.isArray(peers) || !peers.length || !peers.every(validPeer)) throw Error("接続設定をやり直してください");
-  if (!["send","sendFile","receive","status"].includes(input.action)) throw Error("未対応の操作です");
+  if (!["send","sendFile","receive","status","history"].includes(input.action)) throw Error("未対応の操作です");
   if (input.target && !peers.some(p => p.label === input.target)) throw Error("指定端末が見つかりません");
   const selected = input.target ? peers.filter(p => p.label === input.target) : peers;
+  if (input.action === "history") return queryHistory(selected,input);
   let body;
   if (input.action === "send") {
     if (typeof input.text !== "string") throw Error("ショートカットからテキストを渡してください");
