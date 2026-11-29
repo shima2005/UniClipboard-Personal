@@ -4,7 +4,7 @@
 
 ## Implemented in this increment
 
-- Product analytics is opt-in by default, including the pre-settings runtime gate. Explicitly persisted consent is preserved.
+- Product analytics and the Rust diagnostics preference are opt-in by default, including their pre-settings runtime gates. Explicitly persisted consent is preserved. The existing WebView diagnostic transport already defaults off without a mirrored preference.
 - `ios/UniClipboard-Personal.js`: Scriptable companion with a local Keychain configuration, authenticated parallel probes, deterministic reachable-PC selection for text upload, text download, optional target and connection status.
 - No automatic replay of an ambiguous upload. If two PCs have different current clips, require an explicit target; v1's mobile API does not expose a reliable global copy timestamp.
 - Mobile text guard blocks likely OTPs, credential assignments, token patterns and private keys. Heuristic only; no protection for arbitrary passwords or desktop clipboard capture is claimed.
@@ -23,12 +23,12 @@
 
 ## Existing settings to use without reimplementing
 
-Retention: seven days, auto-clear enabled, skip pinned. Startup: normal mode, launch at login, start in background. Sync: automatic enabled. Privacy: also turn diagnostics off; the product analytics change above does not cover the separate Sentry channel. Use the existing history/search/filters/Quick Panel/file transfer.
+Retention: seven days, auto-clear enabled, skip pinned. Startup: normal mode, launch at login, start in background. Sync: automatic enabled. Privacy: verify both switches are off (especially for migrated profiles). Use the existing history/search/filters/Quick Panel/file transfer.
 
 ## Remaining
 
 - Windows build and real iOS/iPadOS acceptance; no native compile performed in this environment.
-- Separate diagnostics defaults and verified mobile gateway isolation.
+- Verify diagnostic opt-in behavior across the complete desktop startup flow and verify mobile gateway isolation.
 - File/image mobile transfer, global history reconciliation and shared pin/delete state, desktop sensitive-source guard, mobile notifications.
 - Native Shortcut-only distribution is not implemented; Scriptable is the temporary runtime.
 
